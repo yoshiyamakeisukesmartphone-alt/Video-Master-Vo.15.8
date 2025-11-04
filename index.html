@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VideoMaster Safari版</title>
+<style>
+:root{--bg:#0f1724;--fg:#e6eef6;--panel:#0b1220;--accent:#06b6d4;--danger:#ff3b30;}
+[data-theme="light"]{--bg:#f5f5f5;--fg:#222;--panel:#fff;}
+body{background:var(--bg);color:var(--fg);font-family:system-ui;margin:0;padding:10px;}
+h1{text-align:center;margin:0 0 10px 0;}
+button{background:var(--accent);border:none;color:#fff;padding:6px 10px;border-radius:6px;cursor:pointer;margin:2px;}
+.small{font-size:13px;}
+.danger{background:var(--danger);}
+ul{list-style:none;padding:0;margin:0;max-height:280px;overflow:auto;}
+li{display:flex;align-items:center;gap:8px;margin:4px 0;padding:4px 6px;background:rgba(255,255,255,0.05);border-radius:6px;}
+.name{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;}
+audio{width:100%;margin-top:8px;}
+.wrap{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;}
+.panel{background:var(--panel);padding:10px;border-radius:8px;box-shadow:0 3px 10px rgba(0,0,0,0.3);width:300px;box-sizing:border-box;}
+.full{width:100%;max-width:700px;}
+.muted{opacity:.5;}
+</style>
+</head>
+<body>
+<h1>🎧 VideoMaster</h1>
+<div style="text-align:center;"><button id="themeToggle" class="small">🌗テーマ切替</button></div>
+
+<div class="wrap">
+<div class="panel">
+  <h3>プレイリスト</h3>
+  <input id="playlistSearch" type="text" placeholder="🔍 検索" style="width:100%;padding:5px;border-radius:5px;border:none;">
+  <ul id="playlistList"></ul>
+  <button id="addPlaylist">＋ 新規</button>
+</div>
+
+<div class="panel">
+  <h3>ファイル</h3>
+  <input id="fileSearch" type="text" placeholder="🔍 検索" style="width:100%;padding:5px;border-radius:5px;border:none;">
+  <ul id="fileList"></ul>
+  <label for="fileInput" style="background:rgba(255,255,255,0.1);padding:6px 10px;border-radius:6px;cursor:pointer;">＋ ファイル追加</label>
+  <input id="fileInput" type="file" accept="audio/*" multiple style="display:none">
+</div>
+
+<div class="panel full">
+  <audio id="player" controls playsinline webkit-playsinline></audio>
+  <div style="text-align:center;">
+    <button id="prevBtn">⏮</button>
+    <button id="playBtn">▶</button>
+    <button id="pauseBtn">⏸</button>
+    <button id="nextBtn">⏭</button>
+    <button id="loopBtn">🔁ループ：オン</button>
+  </div>
+</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
+<script>
+let playlists=[],currentPlaylist=null,currentIndex=0,loopMode=true,db=null;
+let audioCtx=null,mediaSource=null,keepAliveSource=null,keepAliveGain=null;
+const player=document.getElementById('player');
+
+const openReq=indexedDB.open('VideoMaster_Safari_v1',1);
+openReq.onupgradeneeded=e=>{db=e.target.result;if(!db.objectStoreNames.contains('playlists'))db.createObjectStore('playlists',{keyPath:'name'});};
+openReq.onsuccess=e=>{db=e.target.result;loadPlaylists();const t=localStorage.getItem('vm-theme');if(t)document.body.dataset.theme=t;};
+
+function savePlaylists(){if(!db)return;const tx=db.transaction('playlists','readwrite');const st=tx.objectStore('playlists');st.clear().onsuccess=()=>{for(const p of playlists)st.put(p);};}
+function loadPlaylists(){if(!db)return;const tx=db.transaction('playlists','readonly');const st=tx.objectStore('playlists');st.getAll().onsuccess=e=>{playlists=e.target.result||[];renderPlaylists();if(playlists.length&&!currentPlaylist)selectPlaylist(playlists[0].name);};}
+
+function renderPlaylists(){
+ const q=document.getElementById('playlistSearch').value.toLowerCase();
+ const ul=document.getElementById('playlistList');ul.innerHTML='';
+ playlists.filter(p=>p.name.toLowerCase().includes(q)).forEach(p=>{
+  const li=document.createElement('li');
+  const span=document.createElement('span');span.className='name';span.textContent=p.name;
+  span.onclick=()=>selectPlaylist(p.name);
+  const ren=document.createElement('button');ren.textContent='✏️';ren.className='small';
+  ren.onclick=e=>{e.stopPropagation();const nn=prompt('新しい名前',p.name);if(nn){p.name=nn;savePlaylists();renderPlaylists();}};
+  const del=document.createElement('button');del.textContent='×';del.className='danger';
+  del.onclick=e=>{e.stopPropagation();if(confirm(`${p.name}を削除?`)){playlists=playlists.filter(x=>x.name!==p.name);savePlaylists();renderPlaylists();if(currentPlaylist===p.name){currentPlaylist=null;renderFiles();}}};
+  li.append(span,ren,del);ul.appendChild(li);
+ });
+}
+function selectPlaylist(n){currentPlaylist=n;renderFiles();}
+function renderFiles(){
+ const q=document.getElementById('fileSearch').value.toLowerCase();
+ const ul=document.getElementById('fileList');ul.innerHTML='';
+ const files=playlists.find(p=>p.name===currentPlaylist)?.files||[];
+ files.filter(f=>f.name.toLowerCase().includes(q)).forEach((f,i)=>{
+  const li=document.createElement('li');
+  const span=document.createElement('span');span.className='name';span.textContent=f.name;
+  span.onclick=()=>playFileIndex(i);
+  const del=document.createElement('button');del.textContent='×';del.className='danger';
+  del.onclick=e=>{e.stopPropagation();files.splice(i,1);const pl=playlists.find(p=>p.name===currentPlaylist);if(pl)pl.files=files;savePlaylists();renderFiles();};
+  li.append(span,del);ul.appendChild(li);
+ });
+ if(window.fileSortable)window.fileSortable.destroy();
+ window.fileSortable=Sortable.create(ul,{animation:150,handle:'.name',onEnd:e=>{const arr=playlists.find(p=>p.name===currentPlaylist)?.files||[];const[m]=arr.splice(e.oldIndex,1);arr.splice(e.newIndex,0,m);const pl=playlists.find(p=>p.name===currentPlaylist);if(pl)pl.files=arr;savePlaylists();renderFiles();}});
+}
+document.getElementById('addPlaylist').onclick=()=>{const n=prompt('プレイリスト名');if(!n)return;playlists.push({name:n,files:[]});savePlaylists();renderPlaylists();};
+document.getElementById('playlistSearch').oninput=renderPlaylists;
+document.getElementById('fileSearch').oninput=renderFiles;
+document.getElementById('fileInput').onchange=async e=>{
+ const fs=[...e.target.files];if(!currentPlaylist){alert('プレイリストを選択');return;}
+ const pl=playlists.find(p=>p.name===currentPlaylist);
+ for(const f of fs){const d=await new Promise(r=>{const rd=new FileReader();rd.onload=()=>r(rd.result);rd.readAsDataURL(f);});pl.files.push({name:f.name,data:d});}
+ savePlaylists();renderFiles();
+};
+
+function getQueue(){return playlists.find(p=>p.name===currentPlaylist)?.files||[];}
+function playFileIndex(i){
+ const q=getQueue();if(!q||!q[i])return;
+ const item=q[i];ensureCtx().then(()=>{player.src=item.data;setTimeout(()=>player.play().catch(()=>{}),50);});
+ currentIndex=i;startKeepAlive();
+}
+document.getElementById('prevBtn').onclick=()=>{const q=getQueue();if(!q.length)return;currentIndex=(currentIndex-1+q.length)%q.length;playFileIndex(currentIndex);};
+document.getElementById('nextBtn').onclick=()=>nextTrack();
+document.getElementById('playBtn').onclick=()=>{ensureCtx().then(()=>{player.play().catch(()=>{});startKeepAlive();});};
+document.getElementById('pauseBtn').onclick=()=>{player.pause();stopKeepAlive();};
+document.getElementById('loopBtn').onclick=()=>{loopMode=!loopMode;player.loop=false;document.getElementById('loopBtn').textContent=`🔁ループ：${loopMode?'オン':'オフ'}`;};
+function nextTrack(){const q=getQueue();if(!q.length)return;if(audioCtx&&audioCtx.state==='suspended')audioCtx.resume().catch(()=>{});if(currentIndex<q.length-1)currentIndex++;else if(loopMode)currentIndex=0;else return;playFileIndex(currentIndex);}
+function ensureCtx(){return new Promise(r=>{try{if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();if(audioCtx.state==='suspended')audioCtx.resume().then(connect).then(r);else{connect();r();}}catch(e){r();}});}
+function connect(){if(!mediaSource){try{mediaSource=audioCtx.createMediaElementSource(player);mediaSource.connect(audioCtx.destination);}catch(e){}}}
+function startKeepAlive(){if(!audioCtx||keepAliveSource)return;const s=audioCtx.createBufferSource();const b=audioCtx.createBuffer(1,audioCtx.sampleRate,audioCtx.sampleRate);s.buffer=b;s.loop=true;const g=audioCtx.createGain();g.gain.value=1e-6;s.connect(g);g.connect(audioCtx.destination);s.start(0);keepAliveSource=s;keepAliveGain=g;}
+function stopKeepAlive(){if(keepAliveSource){try{keepAliveSource.stop();}catch{}try{keepAliveSource.disconnect();}catch{}keepAliveSource=null;}if(keepAliveGain){try{keepAliveGain.disconnect();}catch{}keepAliveGain=null;}}
+player.onended=()=>{stopKeepAlive();setTimeout(()=>{if(audioCtx&&audioCtx.state==='suspended')audioCtx.resume().catch(()=>{});nextTrack();},50);};
+player.onpause=()=>stopKeepAlive();
+document.getElementById('themeToggle').onclick=()=>{const t=document.body.dataset.theme==='light'?'dark':'light';document.body.dataset.theme=t;localStorage.setItem('vm-theme',t);};
+</script>
+</body>
+</html>
